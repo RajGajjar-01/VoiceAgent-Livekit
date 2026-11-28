@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from livekit import api
 
 from app.api.v1.livekit import router as livekit_router
+from app.core.config import settings
 from app.core.dependencies import get_current_user_id, get_user_repository
 from app.services import livekit_service
 
@@ -94,3 +95,25 @@ def test_create_livekit_token_404s_when_user_not_found() -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["title"] == "USER_NOT_FOUND"
+
+
+async def test_create_livekit_token_rejects_model_and_provider_outside_the_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.api.v1.livekit import create_livekit_token
+
+    monkeypatch.setattr(settings, "LLM_MODELS", "model-a,model-b")
+    monkeypatch.setattr(settings, "ELEVENLABS_API_KEY", "")
+    monkeypatch.setattr(settings, "CARTESIA_API_KEY", "")
+
+    class _Repo:
+        async def get_by_id(self, user_id: str) -> object:
+            return type("U", (), {"email": "u@example.com"})()
+
+    bad_model = await create_livekit_token(llm_model="evil/model", user_id="u1", user_repo=_Repo())  # type: ignore[arg-type]
+    bad_tts = await create_livekit_token(tts_provider="cartesia", user_id="u1", user_repo=_Repo())  # type: ignore[arg-type]
+    ok = await create_livekit_token(llm_model="model-b", user_id="u1", user_repo=_Repo())  # type: ignore[arg-type]
+
+    assert bad_model.status_code == 400
+    assert bad_tts.status_code == 400
+    assert ok.status_code == 200

@@ -1,21 +1,29 @@
 import asyncio
 import json
 import logging
+from collections.abc import Callable, Coroutine
 from datetime import datetime
 from typing import Any
 
 from livekit.agents import (
+    NOT_GIVEN,
     Agent,
     AgentSession,
     APIStatusError,
+    ChatMessage,
+    ConversationItemAddedEvent,
     ErrorEvent,
     JobContext,
     JobProcess,
+    TurnHandlingOptions,
     WorkerOptions,
     cli,
 )
+from livekit.agents import stt as stt_module
 from livekit.agents.llm import LLM, AvailabilityChangedEvent, FallbackAdapter, LLMError
-from livekit.plugins import deepgram, elevenlabs, openai, silero
+from livekit.agents.metrics import LLMMetrics
+from livekit.agents.tts import TTS
+from livekit.plugins import cartesia, deepgram, elevenlabs, openai, rime, silero
 
 from app.agent.persistence import (
     end_conversation,
@@ -48,6 +56,46 @@ class _LLMHealth:
         self.last_error_was_rate_limit = False
 
 
+class _LLMUsage:
+    """Running token totals across every LLM call in this session.
+
+    The provider reports the real prompt token count per request, so this
+    is the ground truth for how much context each turn re-sends (system
+    prompt + tool schemas + full chat history) rather than an estimate.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.total_input_tokens = 0
+        self.total_output_tokens = 0
+        # Set by entrypoint to push the new totals to the browser.
+        self.on_update: Callable[[], None] | None = None
+
+
+def _watch_llm_usage(llm_instance: LLM[Any], label: str, usage: _LLMUsage) -> None:
+    def _on_metrics(metrics: LLMMetrics) -> None:
+        usage.calls += 1
+        usage.total_input_tokens += metrics.prompt_tokens
+        usage.total_output_tokens += metrics.completion_tokens
+        logger.info(
+            "%s context: prompt_tokens=%d (cached=%d) completion_tokens=%d "
+            "total_tokens=%d ttft=%.2fs | session totals: input=%d output=%d calls=%d",
+            label,
+            metrics.prompt_tokens,
+            metrics.prompt_cached_tokens,
+            metrics.completion_tokens,
+            metrics.total_tokens,
+            metrics.ttft,
+            usage.total_input_tokens,
+            usage.total_output_tokens,
+            usage.calls,
+        )
+        if usage.on_update:
+            usage.on_update()
+
+    llm_instance.on("metrics_collected", _on_metrics)
+
+
 def _watch_llm_errors(llm_instance: LLM[Any], label: str, health: _LLMHealth) -> None:
     def _on_error(error: LLMError) -> None:
         if _is_rate_limit_error(error.error):
@@ -61,12 +109,25 @@ def _watch_llm_errors(llm_instance: LLM[Any], label: str, health: _LLMHealth) ->
     llm_instance.on("error", _on_error)
 
 
-def _build_llm(health: _LLMHealth) -> LLM[Any]:
-    primary = openai.LLM(model=settings.LLM_MODEL, api_key=settings.LLM_API_KEY, base_url=settings.LLM_BASE_URL)
-    _watch_llm_errors(primary, "primary LLM (Groq)", health)
+def _build_llm(health: _LLMHealth, usage: _LLMUsage, preferred_model: str | None = None) -> LLM[Any]:
+    # One instance per model, strongest first. Groq rate-limits per model, so
+    # when one is exhausted FallbackAdapter moves on to the next model's own
+    # bucket. ponytail: strict priority order, no proactive load spreading.
+    chain: list[LLM[Any]] = []
+    models = settings.llm_models
+    if preferred_model in models:
+        # The user's pick goes first; the rest stay as fallbacks for rate limits.
+        models = [preferred_model, *(m for m in models if m != preferred_model)]
+    for model in models:
+        llm_instance = openai.LLM(model=model, api_key=settings.LLM_API_KEY, base_url=settings.LLM_BASE_URL)
+        _watch_llm_errors(llm_instance, f"LLM {model}", health)
+        _watch_llm_usage(llm_instance, f"LLM {model}", usage)
+        chain.append(llm_instance)
 
     if not settings.CLOUDFLARE_ACCOUNT_ID or not settings.CLOUDFLARE_API_KEY:
-        return primary
+        if len(chain) == 1:
+            return chain[0]
+        return _with_availability_logging(FallbackAdapter(chain))
 
     # Cloudflare Workers AI exposes an OpenAI-compatible endpoint, so it's a
     # drop-in second openai.LLM — falls back here when the primary provider
@@ -77,17 +138,70 @@ def _build_llm(health: _LLMHealth) -> LLM[Any]:
         base_url=f"https://api.cloudflare.com/client/v4/accounts/{settings.CLOUDFLARE_ACCOUNT_ID}/ai/v1",
     )
     _watch_llm_errors(fallback, "fallback LLM (Cloudflare)", health)
+    _watch_llm_usage(fallback, "fallback LLM (Cloudflare)", usage)
 
-    adapter = FallbackAdapter([primary, fallback])
+    return _with_availability_logging(FallbackAdapter([*chain, fallback]))
 
+
+def _with_availability_logging(adapter: FallbackAdapter) -> FallbackAdapter:
     def _on_availability_changed(event: AvailabilityChangedEvent) -> None:
         if event.available:
             logger.info("%s recovered, back in rotation", event.llm.label)
         else:
-            logger.warning("%s unavailable, switching to fallback", event.llm.label)
+            logger.warning("%s unavailable, switching to next LLM", event.llm.label)
 
     adapter.on("llm_availability_changed", _on_availability_changed)
     return adapter
+
+
+def _build_stt(provider: str | None, vad: Any) -> stt_module.STT[Any]:
+    """STT chosen by STT_PROVIDER (or the user's pick); Deepgram/Cartesia stream natively."""
+    # A choice is "<provider>" or "<provider>:<model>" (e.g. "deepgram:nova-2-general").
+    provider, _, model = (provider or settings.STT_PROVIDER).partition(":")
+    if provider == "cartesia":
+        return cartesia.STT(api_key=settings.CARTESIA_API_KEY, model=model or NOT_GIVEN)
+    if provider == "groq":
+        # Whisper isn't streaming, so StreamAdapter + VAD cut the audio into utterances.
+        whisper = openai.STT(
+            model=settings.GROQ_STT_MODEL, api_key=settings.LLM_API_KEY, base_url=settings.LLM_BASE_URL
+        )
+        return stt_module.StreamAdapter(stt=whisper, vad=vad)
+    if model.startswith("flux"):
+        return deepgram.STTv2(api_key=settings.DEEPGRAM_API_KEY, model=model)
+    return deepgram.STT(api_key=settings.DEEPGRAM_API_KEY, model=model or "nova-3")
+
+
+def _build_tts(provider: str | None = None) -> TTS[Any]:
+    """TTS chosen by TTS_PROVIDER; only that provider's key is required."""
+    provider, _, model = (provider or settings.TTS_PROVIDER).partition(":")
+    api_key = {
+        "elevenlabs": settings.ELEVENLABS_API_KEY,
+        "deepgram": settings.DEEPGRAM_API_KEY,
+        "cartesia": settings.CARTESIA_API_KEY,
+        "rime": settings.RIME_API_KEY,
+    }[provider]
+    if not api_key:
+        raise ValueError(f"TTS_PROVIDER={provider} but its API key is not set")
+
+    # Unset optional settings fall back to each plugin's own default.
+    if provider == "deepgram":
+        return deepgram.TTS(api_key=api_key, model=model or settings.DEEPGRAM_TTS_MODEL)
+    if provider == "cartesia":
+        cartesia_model = model or settings.CARTESIA_MODEL
+        if settings.CARTESIA_VOICE_ID:
+            return cartesia.TTS(api_key=api_key, model=cartesia_model, voice=settings.CARTESIA_VOICE_ID)
+        return cartesia.TTS(api_key=api_key, model=cartesia_model)
+    if provider == "rime":
+        # Persistent websocket skips per-request connection setup (lower latency).
+        return rime.TTS(
+            api_key=api_key,
+            use_websocket=True,
+            model=settings.RIME_MODEL or NOT_GIVEN,
+            speaker=settings.RIME_SPEAKER or NOT_GIVEN,
+        )
+    if settings.ELEVENLABS_VOICE_ID:
+        return elevenlabs.TTS(api_key=api_key, voice_id=settings.ELEVENLABS_VOICE_ID)
+    return elevenlabs.TTS(api_key=api_key)
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -107,20 +221,39 @@ async def entrypoint(ctx: JobContext) -> None:
     # by fixed length rather than split on "-".
     user_id = ctx.room.name.removeprefix("assistant-")[:36]
 
+    # Per-call options chosen in the browser arrive as the user's token metadata.
+    participant = await ctx.wait_for_participant(identity=user_id)
+    try:
+        choices = json.loads(participant.metadata or "{}")
+    except ValueError:
+        choices = {}
+    preemptive = bool(choices.get("preemptive_generation", True))
+    tts_provider = choices.get("tts_provider")
+    if tts_provider not in settings.tts_providers:
+        tts_provider = None
+    stt_provider = choices.get("stt_provider")
+    if stt_provider not in settings.stt_providers:
+        stt_provider = None
+
     conversation_id = await start_conversation(user_id, ctx.room.name)
     ctx.add_shutdown_callback(lambda: end_conversation(conversation_id))
 
-    tts = (
-        elevenlabs.TTS(api_key=settings.ELEVENLABS_API_KEY, voice_id=settings.ELEVENLABS_VOICE_ID)
-        if settings.ELEVENLABS_VOICE_ID
-        else elevenlabs.TTS(api_key=settings.ELEVENLABS_API_KEY)
-    )
+    tts = _build_tts(tts_provider)
     llm_health = _LLMHealth()
+    llm_usage = _LLMUsage()
     session: AgentSession[None] = AgentSession(
-        stt=deepgram.STT(api_key=settings.DEEPGRAM_API_KEY),
-        llm=_build_llm(llm_health),
+        stt=_build_stt(stt_provider, ctx.proc.userdata["vad"]),
+        llm=_build_llm(llm_health, llm_usage, choices.get("llm_model")),
         tts=tts,
         vad=ctx.proc.userdata["vad"],
+        turn_handling=TurnHandlingOptions(
+            preemptive_generation={"enabled": preemptive},
+            endpointing={"min_delay": settings.ENDPOINTING_MIN_DELAY, "max_delay": settings.ENDPOINTING_MAX_DELAY},
+            # Plain voice-activity barge-in: the agent stops as soon as speech is
+            # detected. The default "adaptive" model (active when running `dev`)
+            # can classify short utterances as backchannel and keep talking.
+            interruption={"mode": "vad", "min_duration": 0.3},
+        ),
     )
     register_persistence(session, conversation_id)
 
@@ -137,8 +270,78 @@ async def entrypoint(ctx: JobContext) -> None:
 
     session.on("error", _on_session_error)
 
+    llm_usage.on_update = lambda: _spawn(_publish_usage(ctx, llm_usage))
+    _watch_latency(session, ctx, llm_usage)
+
     agent = Agent(instructions=build_system_prompt(datetime.now().astimezone()), tools=build_tools(user_id))
     await session.start(agent=agent, room=ctx.room)
+
+
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn(coro: Coroutine[None, None, None]) -> None:
+    # asyncio only weakly references bare create_task() results.
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+async def _publish_json(ctx: JobContext, topic: str, data: dict[str, Any]) -> None:
+    try:
+        await ctx.room.local_participant.publish_data(json.dumps(data).encode("utf-8"), reliable=True, topic=topic)
+    except Exception:
+        logger.exception("failed to publish %s to frontend", topic)
+
+
+async def _publish_usage(ctx: JobContext, usage: _LLMUsage) -> None:
+    await _publish_json(
+        ctx,
+        "llm-usage",
+        {"input_tokens": usage.total_input_tokens, "output_tokens": usage.total_output_tokens, "calls": usage.calls},
+    )
+
+
+def _watch_latency(session: AgentSession[None], ctx: JobContext, usage: _LLMUsage) -> None:
+    """Per-turn latency, from the metrics LiveKit attaches to each ChatMessage:
+    the user message carries the STT delay, the assistant message the LLM
+    time-to-first-token, TTS time-to-first-byte and end-to-end latency.
+    Seconds; null when a stage didn't report (e.g. an interrupted turn).
+    Tokens are the usage accrued since the previous reply, so tool-call round
+    trips within one turn are all counted against that turn."""
+    stt_delay: list[float | None] = [None]
+    eot_delay: list[float | None] = [None]
+    seen = [0, 0]  # input/output totals already attributed to earlier replies
+
+    def _on_item(event: ConversationItemAddedEvent) -> None:
+        item = event.item
+        if not isinstance(item, ChatMessage):
+            return
+        m = item.metrics
+        if item.role == "user":
+            stt_delay[0] = m.get("transcription_delay")
+            eot_delay[0] = m.get("end_of_turn_delay")
+        elif item.role == "assistant" and m.get("e2e_latency") is not None:
+            tokens_in = usage.total_input_tokens - seen[0]
+            tokens_out = usage.total_output_tokens - seen[1]
+            seen[:] = [usage.total_input_tokens, usage.total_output_tokens]
+            _spawn(
+                _publish_json(
+                    ctx,
+                    "latency",
+                    {
+                        "total": m.get("e2e_latency"),
+                        "stt": stt_delay[0],
+                        "eot": eot_delay[0],
+                        "llm": m.get("llm_node_ttft"),
+                        "tts": m.get("tts_node_ttfb"),
+                        "input_tokens": tokens_in,
+                        "output_tokens": tokens_out,
+                    },
+                )
+            )
+
+    session.on("conversation_item_added", _on_item)
 
 
 async def _notify_frontend(ctx: JobContext, message: str) -> None:

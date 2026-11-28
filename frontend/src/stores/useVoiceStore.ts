@@ -1,13 +1,32 @@
 import { Room, RoomEvent, type Participant } from 'livekit-client'
 import { toast } from 'sonner'
 import { create } from 'zustand'
-import { fetchLiveKitToken } from '@/lib/livekit'
+import { fetchLiveKitOptions, fetchLiveKitToken, type LiveKitOptions } from '@/lib/livekit'
 
 export interface TranscriptEntry {
   id: string
   speaker: 'user' | 'agent'
   text: string
   final: boolean
+}
+
+export interface LlmUsage {
+  inputTokens: number
+  outputTokens: number
+  calls: number
+}
+
+// One assistant reply. Latencies are seconds, null when a stage didn't report.
+export interface TurnMetrics {
+  id: number
+  total: number | null
+  stt: number | null
+  // Wait for the end-of-turn decision (is the user really done?).
+  eot: number | null
+  llm: number | null
+  tts: number | null
+  inputTokens: number
+  outputTokens: number
 }
 
 type VoiceStatus = 'idle' | 'connecting' | 'connected' | 'error'
@@ -18,6 +37,15 @@ interface VoiceState {
   muted: boolean
   transcript: TranscriptEntry[]
   agentSpeaking: boolean
+  usage: LlmUsage
+  // Per-call agent option, read by the worker when the call starts.
+  preemptiveGeneration: boolean
+  // What the server offers, and the user's pick (null = server default).
+  options: LiveKitOptions | null
+  llmModel: string | null
+  ttsProvider: string | null
+  sttProvider: string | null
+  turns: TurnMetrics[]
   error: string | null
 }
 
@@ -25,6 +53,11 @@ interface VoiceActions {
   connect: () => Promise<void>
   disconnect: () => Promise<void>
   toggleMute: () => Promise<void>
+  setPreemptiveGeneration: (enabled: boolean) => void
+  loadOptions: () => Promise<void>
+  setLlmModel: (model: string | null) => void
+  setTtsProvider: (provider: string | null) => void
+  setSttProvider: (provider: string | null) => void
 }
 
 export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
@@ -33,14 +66,32 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
   muted: false,
   transcript: [],
   agentSpeaking: false,
+  usage: { inputTokens: 0, outputTokens: 0, calls: 0 },
+  preemptiveGeneration: true,
+  options: null,
+  llmModel: null,
+  ttsProvider: null,
+  sttProvider: null,
+  turns: [],
   error: null,
 
   connect: async () => {
     if (get().status === 'connecting' || get().status === 'connected') return
-    set({ status: 'connecting', error: null, transcript: [] })
+    set({
+      status: 'connecting',
+      error: null,
+      transcript: [],
+      usage: { inputTokens: 0, outputTokens: 0, calls: 0 },
+      turns: [],
+    })
 
     try {
-      const { token, url } = await fetchLiveKitToken()
+      const { token, url } = await fetchLiveKitToken({
+        preemptiveGeneration: get().preemptiveGeneration,
+        llmModel: get().llmModel,
+        ttsProvider: get().ttsProvider,
+        sttProvider: get().sttProvider,
+      })
       // disconnect() during the token fetch cancels the call.
       if (get().status !== 'connecting') return
       // Store the room before connecting so disconnect() can abort a call
@@ -61,7 +112,12 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
         set((state) => {
           const byId = new Map(state.transcript.map((entry) => [entry.id, entry]))
           for (const seg of segments) {
-            byId.set(seg.id, { id: seg.id, speaker, text: seg.text, final: seg.final })
+            byId.set(seg.id, {
+              id: seg.id,
+              speaker,
+              text: seg.text,
+              final: seg.final,
+            })
           }
           return { transcript: Array.from(byId.values()) }
         })
@@ -75,9 +131,61 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
       // channel back to the browser, so it reports things like "the LLM
       // rate limit was exhausted" over the room's data channel instead.
       room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
+        if (topic === 'llm-usage') {
+          try {
+            const u = JSON.parse(new TextDecoder().decode(payload)) as {
+              input_tokens: number
+              output_tokens: number
+              calls: number
+            }
+            set({
+              usage: {
+                inputTokens: u.input_tokens,
+                outputTokens: u.output_tokens,
+                calls: u.calls,
+              },
+            })
+          } catch {
+            // Malformed payload — keep the last known totals.
+          }
+          return
+        }
+        if (topic === 'latency') {
+          try {
+            const l = JSON.parse(new TextDecoder().decode(payload)) as {
+              total: number | null
+              stt: number | null
+              eot: number | null
+              llm: number | null
+              tts: number | null
+              input_tokens: number
+              output_tokens: number
+            }
+            set((state) => ({
+              turns: [
+                ...state.turns,
+                {
+                  id: state.turns.length + 1,
+                  total: l.total,
+                  stt: l.stt,
+                  eot: l.eot,
+                  llm: l.llm,
+                  tts: l.tts,
+                  inputTokens: l.input_tokens,
+                  outputTokens: l.output_tokens,
+                },
+              ],
+            }))
+          } catch {
+            // Malformed payload — skip this reply's metrics.
+          }
+          return
+        }
         if (topic !== 'agent-error') return
         try {
-          const { message } = JSON.parse(new TextDecoder().decode(payload)) as { message?: string }
+          const { message } = JSON.parse(new TextDecoder().decode(payload)) as {
+            message?: string
+          }
           if (message) toast.error(message)
         } catch {
           // Malformed payload — nothing sensible to show the user.
@@ -93,7 +201,11 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
       if (get().status !== 'connecting') return
       // e.g. mic permission denied after the room connected — don't leave it open.
       const { room } = get()
-      set({ status: 'error', room: null, error: err instanceof Error ? err.message : 'Failed to connect' })
+      set({
+        status: 'error',
+        room: null,
+        error: err instanceof Error ? err.message : 'Failed to connect',
+      })
       await room?.disconnect()
     }
   },
@@ -103,6 +215,22 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
     set({ status: 'idle', room: null, muted: false, agentSpeaking: false })
     await room?.disconnect()
   },
+
+  setPreemptiveGeneration: (enabled) => set({ preemptiveGeneration: enabled }),
+
+  loadOptions: async () => {
+    try {
+      set({ options: await fetchLiveKitOptions() })
+    } catch {
+      // Selectors just stay hidden; calls still work with server defaults.
+    }
+  },
+
+  setLlmModel: (model) => set({ llmModel: model }),
+
+  setTtsProvider: (provider) => set({ ttsProvider: provider }),
+
+  setSttProvider: (provider) => set({ sttProvider: provider }),
 
   toggleMute: async () => {
     const { room, muted } = get()

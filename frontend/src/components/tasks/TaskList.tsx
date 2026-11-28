@@ -23,9 +23,9 @@ import {
 import { useTaskStore } from '@/stores/useTaskStore'
 
 const STATUS_CONFIG: Record<string, { label: string; className: string }> = {
-  not_started: { label: 'Not started', className: 'bg-gray-100 text-gray-700 hover:bg-gray-100' },
-  in_progress: { label: 'In progress', className: 'bg-blue-100 text-blue-700 hover:bg-blue-100' },
-  completed: { label: 'Completed', className: 'bg-green-100 text-green-700 hover:bg-green-100' },
+  not_started: { label: 'Not started', className: 'bg-muted text-muted-foreground hover:bg-muted' },
+  in_progress: { label: 'In progress', className: 'bg-chart-2/20 text-foreground hover:bg-chart-2/20' },
+  completed: { label: 'Completed', className: 'bg-brand/15 text-foreground hover:bg-brand/15' },
 }
 
 export default function TaskList() {

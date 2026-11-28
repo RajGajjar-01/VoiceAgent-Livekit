@@ -83,8 +83,9 @@ async def main() -> None:
         ("LiveKit", check_livekit),
         ("Deepgram (STT)", check_deepgram),
         ("Groq (LLM)", check_groq),
-        ("ElevenLabs (TTS)", check_elevenlabs),
     ]
+    if settings.ELEVENLABS_API_KEY:
+        checks.append(("ElevenLabs (TTS)", check_elevenlabs))
     all_ok = True
     for name, fn in checks:
         try:

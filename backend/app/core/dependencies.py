@@ -26,11 +26,6 @@ async def get_current_user_id(request: Request) -> str:
     try:
         payload = verify_access_token(token)
     except ExpiredSignatureError:
-        # The expected case once JWT_EXPIRY_MINUTES elapses — the frontend's
-        # axios interceptor is supposed to catch this 401 and transparently
-        # refresh, so seeing many of these with no matching
-        # "access_token_refreshed" right after is a sign the refresh call
-        # itself is failing, not that expiry is the bug.
         logger.info("access_token_expired", path=request.url.path)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

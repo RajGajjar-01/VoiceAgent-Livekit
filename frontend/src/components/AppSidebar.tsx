@@ -1,6 +1,7 @@
-import { CalendarDays, ListTodo, Plus } from 'lucide-react'
+import { CalendarDays, LayoutDashboard, ListTodo, Plus } from 'lucide-react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import ConversationsNavList from '@/components/ConversationsNavList'
+import ThemeToggle from '@/components/ThemeToggle'
 import UserMenu from '@/components/UserMenu'
 import {
   Sidebar,
@@ -18,6 +19,7 @@ import {
 import { useVoiceStore } from '@/stores/useVoiceStore'
 
 const NAV_ITEMS = [
+  { to: '/dashboard', label: 'Overview', icon: LayoutDashboard },
   { to: '/tasks', label: 'Tasks', icon: ListTodo },
   { to: '/events', label: 'Events', icon: CalendarDays },
 ]
@@ -39,7 +41,10 @@ export default function AppSidebar() {
           <span className="font-heading text-sm font-semibold group-data-[collapsible=icon]:hidden">
             Voice Agent
           </span>
-          <SidebarTrigger />
+          <div className="flex items-center gap-1">
+            <ThemeToggle className="group-data-[collapsible=icon]:hidden" />
+            <SidebarTrigger />
+          </div>
         </div>
         <SidebarMenu>
           <SidebarMenuItem>

@@ -2,6 +2,26 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Deepgram models offered in the UI as "deepgram:<model>". Flux is a separate
+# conversational STT endpoint with its own end-of-turn detection.
+DEEPGRAM_STT_MODELS = ["nova-3", "nova-3-multilingual", "nova-2-general", "nova-2-conversationalai", "flux-general-en"]
+DEEPGRAM_TTS_VOICES = [
+    "aura-2-andromeda-en",
+    "aura-2-asteria-en",
+    "aura-2-luna-en",
+    "aura-2-orion-en",
+    "aura-2-arcas-en",
+    "aura-2-apollo-en",
+    "aura-2-zeus-en",
+    "aura-2-helios-en",
+]
+
+
+# Cartesia models offered as "cartesia:<model>". ink-2 is a turn-detecting STT
+# (like Deepgram Flux); sonic-turbo trades some quality for speed.
+CARTESIA_STT_MODELS = ["ink-whisper", "ink-2"]
+CARTESIA_TTS_MODELS = ["sonic-3", "sonic-turbo", "sonic-2"]
+
 
 class Settings(BaseSettings):
     ENVIRONMENT: Literal["development", "production"] = "development"
@@ -37,6 +57,15 @@ class Settings(BaseSettings):
     LIVEKIT_API_SECRET: str
 
     DEEPGRAM_API_KEY: str
+    # Speech recognition provider. "groq" runs Whisper on the LLM_* Groq key
+    # (non-streaming, so it waits for the end of each utterance).
+    # End-of-turn wait: seconds of silence before the agent may reply. The max
+    # applies when the turn detector thinks you are mid-sentence (library
+    # defaults are 0.5 / 3.0). Lower = snappier, but cuts off slow speakers.
+    ENDPOINTING_MIN_DELAY: float = 0.3
+    ENDPOINTING_MAX_DELAY: float = 1.2
+    STT_PROVIDER: Literal["deepgram", "cartesia", "groq"] = "deepgram"
+    GROQ_STT_MODEL: str = "whisper-large-v3-turbo"
 
     # Generic LLM_* names (not GROQ_*) so swapping providers is an .env
     # change, not a code change — LLM_BASE_URL just needs to point at any
@@ -44,18 +73,60 @@ class Settings(BaseSettings):
     LLM_API_KEY: str
     LLM_BASE_URL: str = "https://api.groq.com/openai/v1"
     LLM_MODEL: str = "llama-3.3-70b-versatile"
+    # Optional comma-separated priority list sharing LLM_API_KEY/LLM_BASE_URL.
+    # Groq rate-limits per model, so chaining several models multiplies the
+    # headroom. Unset -> just LLM_MODEL.
+    LLM_MODELS: str | None = None
 
     # Fallback LLM, used via FallbackAdapter when the primary provider errors
     # (e.g. Groq's free-tier rate limits). Optional — if either is unset, the
     # worker runs with just the primary LLM and no fallback.
     CLOUDFLARE_ACCOUNT_ID: str | None = None
     CLOUDFLARE_API_KEY: str | None = None
-    FALLBACK_LLM_MODEL: str = "@cf/moonshotai/kimi-k2.7-code"
+    FALLBACK_LLM_MODEL: str = "@cf/qwen/qwen3.8-27b"
 
-    ELEVENLABS_API_KEY: str
+    # TTS provider for the voice agent. Only the chosen provider's key is needed.
+    TTS_PROVIDER: Literal["elevenlabs", "deepgram", "cartesia", "rime"] = "elevenlabs"
+    ELEVENLABS_API_KEY: str = ""
     ELEVENLABS_VOICE_ID: str | None = None
+    DEEPGRAM_TTS_MODEL: str = "aura-2-andromeda-en"  # uses DEEPGRAM_API_KEY
+    CARTESIA_API_KEY: str = ""
+    CARTESIA_MODEL: str = "sonic-3"
+    CARTESIA_VOICE_ID: str | None = None  # unset -> plugin default voice
+    RIME_API_KEY: str = ""
+    RIME_MODEL: str | None = None  # unset -> plugin default
+    RIME_SPEAKER: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True, extra="ignore")
+
+    @property
+    def stt_providers(self) -> list[str]:
+        options: list[str] = []
+        if self.DEEPGRAM_API_KEY:
+            options += [f"deepgram:{m}" for m in DEEPGRAM_STT_MODELS]
+        if self.CARTESIA_API_KEY:
+            options += [f"cartesia:{m}" for m in CARTESIA_STT_MODELS]
+        if "api.groq.com" in self.LLM_BASE_URL and self.LLM_API_KEY:
+            options.append("groq")
+        return options
+
+    @property
+    def tts_providers(self) -> list[str]:
+        options: list[str] = []
+        if self.ELEVENLABS_API_KEY:
+            options.append("elevenlabs")
+        if self.DEEPGRAM_API_KEY:
+            options += [f"deepgram:{v}" for v in DEEPGRAM_TTS_VOICES]
+        if self.CARTESIA_API_KEY:
+            options += [f"cartesia:{m}" for m in CARTESIA_TTS_MODELS]
+        if self.RIME_API_KEY:
+            options.append("rime")
+        return options
+
+    @property
+    def llm_models(self) -> list[str]:
+        models = [m.strip() for m in (self.LLM_MODELS or "").split(",") if m.strip()]
+        return models or [self.LLM_MODEL]
 
     @property
     def database_url(self) -> str:

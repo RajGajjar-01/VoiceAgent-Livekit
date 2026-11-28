@@ -5,3 +5,11 @@ class LiveKitTokenResponse(BaseModel):
     token: str
     url: str
     room: str
+
+
+class LiveKitOptionsResponse(BaseModel):
+    llm_models: list[str]
+    tts_providers: list[str]
+    default_tts_provider: str
+    stt_providers: list[str]
+    default_stt_provider: str

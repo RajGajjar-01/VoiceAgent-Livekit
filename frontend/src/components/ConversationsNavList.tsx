@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Loader2, Trash2 } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   SidebarGroup,
@@ -118,23 +119,7 @@ export default function ConversationsNavList() {
                     title="Delete conversation"
                     className="text-sidebar-foreground/50 hover:text-destructive hover:bg-destructive/10"
                   >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="14"
-                      height="14"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <polyline points="3 6 5 6 21 6" />
-                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                      <path d="M10 11v6" />
-                      <path d="M14 11v6" />
-                      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                    </svg>
+                    <Trash2 className="size-3.5" />
                   </SidebarMenuAction>
                 </SidebarMenuItem>
               ))}
@@ -148,23 +133,7 @@ export default function ConversationsNavList() {
           <DialogHeader>
             <div className="flex items-center gap-2.5">
               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-destructive/15 text-destructive">
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <polyline points="3 6 5 6 21 6" />
-                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                  <path d="M10 11v6" />
-                  <path d="M14 11v6" />
-                  <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                </svg>
+                <Trash2 className="size-4" />
               </span>
               <DialogTitle>Delete Conversation</DialogTitle>
             </div>
@@ -191,15 +160,7 @@ export default function ConversationsNavList() {
               onClick={handleConfirmDelete}
             >
               {deleting && (
-                <svg
-                  className="mr-1.5 h-3.5 w-3.5 animate-spin"
-                  xmlns="http://www.w3.org/2000/svg"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                >
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                </svg>
+                <Loader2 className="mr-1.5 size-3.5 animate-spin" />
               )}
               {deleting ? 'Deleting…' : 'Delete'}
             </Button>
