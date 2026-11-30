@@ -12,6 +12,8 @@ export interface LiveKitOptions {
   default_tts_provider: string
   stt_providers: string[]
   default_stt_provider: string
+  turn_detectors: string[]
+  default_turn_detector: string
 }
 
 export interface CallChoices {
@@ -20,6 +22,7 @@ export interface CallChoices {
   llmModel?: string | null
   ttsProvider?: string | null
   sttProvider?: string | null
+  turnDetector?: string | null
 }
 
 export async function fetchLiveKitToken(choices: CallChoices = {}): Promise<LiveKitTokenResponse> {
@@ -29,6 +32,7 @@ export async function fetchLiveKitToken(choices: CallChoices = {}): Promise<Live
       llm_model: choices.llmModel ?? undefined,
       tts_provider: choices.ttsProvider ?? undefined,
       stt_provider: choices.sttProvider ?? undefined,
+      turn_detector: choices.turnDetector ?? undefined,
     },
   })
   return res.data.data

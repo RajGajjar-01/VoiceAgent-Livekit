@@ -13,6 +13,7 @@ def mint_token(
     llm_model: str | None = None,
     tts_provider: str | None = None,
     stt_provider: str | None = None,
+    turn_detector: str | None = None,
 ) -> tuple[str, str]:
     """Mints a LiveKit room-join token for the given user.
 
@@ -31,6 +32,7 @@ def mint_token(
                     "llm_model": llm_model,
                     "tts_provider": tts_provider,
                     "stt_provider": stt_provider,
+                    "turn_detector": turn_detector,
                 }
             ))
         .with_grants(

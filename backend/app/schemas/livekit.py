@@ -13,3 +13,5 @@ class LiveKitOptionsResponse(BaseModel):
     default_tts_provider: str
     stt_providers: list[str]
     default_stt_provider: str
+    turn_detectors: list[str]
+    default_turn_detector: str

@@ -45,7 +45,10 @@ interface VoiceState {
   llmModel: string | null
   ttsProvider: string | null
   sttProvider: string | null
+  turnDetector: string | null
   turns: TurnMetrics[]
+  // Raw Deepgram JSON messages for this call (newest last, capped).
+  sttRaw: string[]
   error: string | null
 }
 
@@ -58,6 +61,7 @@ interface VoiceActions {
   setLlmModel: (model: string | null) => void
   setTtsProvider: (provider: string | null) => void
   setSttProvider: (provider: string | null) => void
+  setTurnDetector: (detector: string | null) => void
 }
 
 export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
@@ -72,7 +76,9 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
   llmModel: null,
   ttsProvider: null,
   sttProvider: null,
+  turnDetector: null,
   turns: [],
+  sttRaw: [],
   error: null,
 
   connect: async () => {
@@ -83,6 +89,7 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
       transcript: [],
       usage: { inputTokens: 0, outputTokens: 0, calls: 0 },
       turns: [],
+      sttRaw: [],
     })
 
     try {
@@ -91,6 +98,7 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
         llmModel: get().llmModel,
         ttsProvider: get().ttsProvider,
         sttProvider: get().sttProvider,
+        turnDetector: get().turnDetector,
       })
       // disconnect() during the token fetch cancels the call.
       if (get().status !== 'connecting') return
@@ -131,6 +139,11 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
       // channel back to the browser, so it reports things like "the LLM
       // rate limit was exhausted" over the room's data channel instead.
       room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
+        if (topic === 'stt-raw') {
+          const raw = new TextDecoder().decode(payload)
+          set((state) => ({ sttRaw: [...state.sttRaw, raw].slice(-100) }))
+          return
+        }
         if (topic === 'llm-usage') {
           try {
             const u = JSON.parse(new TextDecoder().decode(payload)) as {
@@ -231,6 +244,8 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
   setTtsProvider: (provider) => set({ ttsProvider: provider }),
 
   setSttProvider: (provider) => set({ sttProvider: provider }),
+
+  setTurnDetector: (detector) => set({ turnDetector: detector }),
 
   toggleMute: async () => {
     const { room, muted } = get()

@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -62,9 +62,11 @@ class Settings(BaseSettings):
     # End-of-turn wait: seconds of silence before the agent may reply. The max
     # applies when the turn detector thinks you are mid-sentence (library
     # defaults are 0.5 / 3.0). Lower = snappier, but cuts off slow speakers.
-    ENDPOINTING_MIN_DELAY: float = 0.3
+    ENDPOINTING_MIN_DELAY: float = 0.2
     ENDPOINTING_MAX_DELAY: float = 1.2
     STT_PROVIDER: Literal["deepgram", "cartesia", "groq"] = "deepgram"
+    # End-of-turn model: "local" runs on the worker CPU, "inference" is LiveKit's hosted one.
+    TURN_DETECTOR: Literal["local", "inference"] = "local"
     GROQ_STT_MODEL: str = "whisper-large-v3-turbo"
 
     # Generic LLM_* names (not GROQ_*) so swapping providers is an .env
@@ -98,6 +100,8 @@ class Settings(BaseSettings):
     RIME_SPEAKER: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", env_ignore_empty=True, extra="ignore")
+
+    turn_detectors: ClassVar[list[str]] = ["local", "inference"]
 
     @property
     def stt_providers(self) -> list[str]:

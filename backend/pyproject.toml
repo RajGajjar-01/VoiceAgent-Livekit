@@ -18,6 +18,7 @@ dependencies = [
     "livekit-plugins-openai>=1.9.0",
     "livekit-plugins-rime>=1.9.0",
     "livekit-plugins-silero>=1.9.0",
+    "livekit-plugins-turn-detector>=1.9.0",
     "pydantic-settings>=2.16.3",
     "pyjwt>=2.15.1",
     "python-multipart>=0.0.34",

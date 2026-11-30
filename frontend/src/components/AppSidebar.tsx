@@ -27,9 +27,10 @@ const NAV_ITEMS = [
 export default function AppSidebar() {
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const connect = useVoiceStore((s) => s.connect)
-
-  function handleNewConversation() {
+  async function handleNewConversation() {
+    const { connect, disconnect } = useVoiceStore.getState()
+    // connect() no-ops mid-call, so end the current one first.
+    await disconnect()
     void navigate('/voice')
     void connect()
   }

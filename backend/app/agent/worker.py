@@ -8,6 +8,7 @@ from typing import Any
 from livekit.agents import (
     NOT_GIVEN,
     Agent,
+    AgentServer,
     AgentSession,
     APIStatusError,
     ChatMessage,
@@ -16,14 +17,15 @@ from livekit.agents import (
     JobContext,
     JobProcess,
     TurnHandlingOptions,
-    WorkerOptions,
     cli,
+    inference,
 )
 from livekit.agents import stt as stt_module
 from livekit.agents.llm import LLM, AvailabilityChangedEvent, FallbackAdapter, LLMError
 from livekit.agents.metrics import LLMMetrics
 from livekit.agents.tts import TTS
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai, rime, silero
+from livekit.plugins.turn_detector.english import EnglishModel
 
 from app.agent.persistence import (
     end_conversation,
@@ -36,8 +38,12 @@ from app.core.config import settings
 
 logger = logging.getLogger("app.agent.worker")
 
-RATE_LIMIT_MESSAGE = "The AI assistant hit its usage rate limit. Please wait a moment and try again."
-LLM_UNAVAILABLE_MESSAGE = "The AI assistant is temporarily unavailable. Please try again shortly."
+RATE_LIMIT_MESSAGE = (
+    "The AI assistant hit its usage rate limit. Please wait a moment and try again."
+)
+LLM_UNAVAILABLE_MESSAGE = (
+    "The AI assistant is temporarily unavailable. Please try again shortly."
+)
 
 
 def _is_rate_limit_error(error: BaseException) -> bool:
@@ -100,7 +106,9 @@ def _watch_llm_errors(llm_instance: LLM[Any], label: str, health: _LLMHealth) ->
     def _on_error(error: LLMError) -> None:
         if _is_rate_limit_error(error.error):
             health.last_error_was_rate_limit = True
-            logger.warning("%s hit a rate limit (429), recoverable=%s", label, error.recoverable)
+            logger.warning(
+                "%s hit a rate limit (429), recoverable=%s", label, error.recoverable
+            )
         else:
             health.last_error_was_rate_limit = False
             if not error.recoverable:
@@ -109,7 +117,9 @@ def _watch_llm_errors(llm_instance: LLM[Any], label: str, health: _LLMHealth) ->
     llm_instance.on("error", _on_error)
 
 
-def _build_llm(health: _LLMHealth, usage: _LLMUsage, preferred_model: str | None = None) -> LLM[Any]:
+def _build_llm(
+    health: _LLMHealth, usage: _LLMUsage, preferred_model: str | None = None
+) -> LLM[Any]:
     # One instance per model, strongest first. Groq rate-limits per model, so
     # when one is exhausted FallbackAdapter moves on to the next model's own
     # bucket. ponytail: strict priority order, no proactive load spreading.
@@ -119,7 +129,9 @@ def _build_llm(health: _LLMHealth, usage: _LLMUsage, preferred_model: str | None
         # The user's pick goes first; the rest stay as fallbacks for rate limits.
         models = [preferred_model, *(m for m in models if m != preferred_model)]
     for model in models:
-        llm_instance = openai.LLM(model=model, api_key=settings.LLM_API_KEY, base_url=settings.LLM_BASE_URL)
+        llm_instance = openai.LLM(
+            model=model, api_key=settings.LLM_API_KEY, base_url=settings.LLM_BASE_URL
+        )
         _watch_llm_errors(llm_instance, f"LLM {model}", health)
         _watch_llm_usage(llm_instance, f"LLM {model}", usage)
         chain.append(llm_instance)
@@ -154,7 +166,33 @@ def _with_availability_logging(adapter: FallbackAdapter) -> FallbackAdapter:
     return adapter
 
 
-def _build_stt(provider: str | None, vad: Any) -> stt_module.STT[Any]:
+def _tap_raw(
+    stt_instance: stt_module.STT[Any], on_raw: Callable[[dict[str, Any]], None]
+) -> None:
+    """Call on_raw with every raw JSON message Deepgram sends (interims, finals, VAD events)."""
+    orig_stream = stt_instance.stream
+
+    def stream(*args: Any, **kwargs: Any) -> Any:
+        s: Any = orig_stream(*args, **kwargs)
+        handle = (
+            s._process_stream_event
+        )  # ponytail: private plugin hook, re-check on livekit-plugins-deepgram upgrade
+
+        def tapped(data: dict[str, Any]) -> None:
+            on_raw(data)
+            handle(data)
+
+        s._process_stream_event = tapped
+        return s
+
+    stt_instance.stream = stream  # type: ignore[method-assign]
+
+
+def _build_stt(
+    provider: str | None,
+    vad: Any,
+    on_raw: Callable[[dict[str, Any]], None] | None = None,
+) -> stt_module.STT[Any]:
     """STT chosen by STT_PROVIDER (or the user's pick); Deepgram/Cartesia stream natively."""
     # A choice is "<provider>" or "<provider>:<model>" (e.g. "deepgram:nova-2-general").
     provider, _, model = (provider or settings.STT_PROVIDER).partition(":")
@@ -163,12 +201,17 @@ def _build_stt(provider: str | None, vad: Any) -> stt_module.STT[Any]:
     if provider == "groq":
         # Whisper isn't streaming, so StreamAdapter + VAD cut the audio into utterances.
         whisper = openai.STT(
-            model=settings.GROQ_STT_MODEL, api_key=settings.LLM_API_KEY, base_url=settings.LLM_BASE_URL
+            model=settings.GROQ_STT_MODEL,
+            api_key=settings.LLM_API_KEY,
+            base_url=settings.LLM_BASE_URL,
         )
         return stt_module.StreamAdapter(stt=whisper, vad=vad)
     if model.startswith("flux"):
         return deepgram.STTv2(api_key=settings.DEEPGRAM_API_KEY, model=model)
-    return deepgram.STT(api_key=settings.DEEPGRAM_API_KEY, model=model or "nova-3")
+    dg = deepgram.STT(api_key=settings.DEEPGRAM_API_KEY, model=model or "nova-3")
+    if on_raw:
+        _tap_raw(dg, on_raw)
+    return dg
 
 
 def _build_tts(provider: str | None = None) -> TTS[Any]:
@@ -189,7 +232,9 @@ def _build_tts(provider: str | None = None) -> TTS[Any]:
     if provider == "cartesia":
         cartesia_model = model or settings.CARTESIA_MODEL
         if settings.CARTESIA_VOICE_ID:
-            return cartesia.TTS(api_key=api_key, model=cartesia_model, voice=settings.CARTESIA_VOICE_ID)
+            return cartesia.TTS(
+                api_key=api_key, model=cartesia_model, voice=settings.CARTESIA_VOICE_ID
+            )
         return cartesia.TTS(api_key=api_key, model=cartesia_model)
     if provider == "rime":
         # Persistent websocket skips per-request connection setup (lower latency).
@@ -207,9 +252,18 @@ def _build_tts(provider: str | None = None) -> TTS[Any]:
 def prewarm(proc: JobProcess) -> None:
     # Silero's ONNX model load is blocking and slow; doing it once per idle
     # process keeps it off the call-answer path of every job.
-    proc.userdata["vad"] = silero.VAD.load()
+    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=0.3)
 
 
+server = AgentServer(
+    setup_fnc=prewarm,
+    ws_url=settings.LIVEKIT_URL,
+    api_key=settings.LIVEKIT_API_KEY,
+    api_secret=settings.LIVEKIT_API_SECRET,
+)
+
+
+@server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
 
@@ -235,6 +289,10 @@ async def entrypoint(ctx: JobContext) -> None:
     if stt_provider not in settings.stt_providers:
         stt_provider = None
 
+    turn_detector = choices.get("turn_detector")
+    if turn_detector not in settings.turn_detectors:
+        turn_detector = settings.TURN_DETECTOR
+
     conversation_id = await start_conversation(user_id, ctx.room.name)
     ctx.add_shutdown_callback(lambda: end_conversation(conversation_id))
 
@@ -242,13 +300,23 @@ async def entrypoint(ctx: JobContext) -> None:
     llm_health = _LLMHealth()
     llm_usage = _LLMUsage()
     session: AgentSession[None] = AgentSession(
-        stt=_build_stt(stt_provider, ctx.proc.userdata["vad"]),
+        stt=_build_stt(
+            stt_provider,
+            ctx.proc.userdata["vad"],
+            lambda d: _spawn(_publish_json(ctx, "stt-raw", d)),
+        ),
         llm=_build_llm(llm_health, llm_usage, choices.get("llm_model")),
         tts=tts,
         vad=ctx.proc.userdata["vad"],
         turn_handling=TurnHandlingOptions(
+            turn_detection=(
+                EnglishModel() if turn_detector == "local" else inference.TurnDetector(version="v1-mini")
+            ),
             preemptive_generation={"enabled": preemptive},
-            endpointing={"min_delay": settings.ENDPOINTING_MIN_DELAY, "max_delay": settings.ENDPOINTING_MAX_DELAY},
+            endpointing={
+                "min_delay": settings.ENDPOINTING_MIN_DELAY,
+                "max_delay": settings.ENDPOINTING_MAX_DELAY,
+            },
             # Plain voice-activity barge-in: the agent stops as soon as speech is
             # detected. The default "adaptive" model (active when running `dev`)
             # can classify short utterances as backchannel and keep talking.
@@ -265,7 +333,11 @@ async def entrypoint(ctx: JobContext) -> None:
         if error_event.error.type != "llm_error" or error_event.error.recoverable:
             return
 
-        message = RATE_LIMIT_MESSAGE if llm_health.last_error_was_rate_limit else LLM_UNAVAILABLE_MESSAGE
+        message = (
+            RATE_LIMIT_MESSAGE
+            if llm_health.last_error_was_rate_limit
+            else LLM_UNAVAILABLE_MESSAGE
+        )
         asyncio.create_task(_notify_frontend(ctx, message))
 
     session.on("error", _on_session_error)
@@ -273,7 +345,10 @@ async def entrypoint(ctx: JobContext) -> None:
     llm_usage.on_update = lambda: _spawn(_publish_usage(ctx, llm_usage))
     _watch_latency(session, ctx, llm_usage)
 
-    agent = Agent(instructions=build_system_prompt(datetime.now().astimezone()), tools=build_tools(user_id))
+    agent = Agent(
+        instructions=build_system_prompt(datetime.now().astimezone()),
+        tools=build_tools(user_id),
+    )
     await session.start(agent=agent, room=ctx.room)
 
 
@@ -289,7 +364,9 @@ def _spawn(coro: Coroutine[None, None, None]) -> None:
 
 async def _publish_json(ctx: JobContext, topic: str, data: dict[str, Any]) -> None:
     try:
-        await ctx.room.local_participant.publish_data(json.dumps(data).encode("utf-8"), reliable=True, topic=topic)
+        await ctx.room.local_participant.publish_data(
+            json.dumps(data).encode("utf-8"), reliable=True, topic=topic
+        )
     except Exception:
         logger.exception("failed to publish %s to frontend", topic)
 
@@ -298,11 +375,17 @@ async def _publish_usage(ctx: JobContext, usage: _LLMUsage) -> None:
     await _publish_json(
         ctx,
         "llm-usage",
-        {"input_tokens": usage.total_input_tokens, "output_tokens": usage.total_output_tokens, "calls": usage.calls},
+        {
+            "input_tokens": usage.total_input_tokens,
+            "output_tokens": usage.total_output_tokens,
+            "calls": usage.calls,
+        },
     )
 
 
-def _watch_latency(session: AgentSession[None], ctx: JobContext, usage: _LLMUsage) -> None:
+def _watch_latency(
+    session: AgentSession[None], ctx: JobContext, usage: _LLMUsage
+) -> None:
     """Per-turn latency, from the metrics LiveKit attaches to each ChatMessage:
     the user message carries the STT delay, the assistant message the LLM
     time-to-first-token, TTS time-to-first-byte and end-to-end latency.
@@ -347,18 +430,12 @@ def _watch_latency(session: AgentSession[None], ctx: JobContext, usage: _LLMUsag
 async def _notify_frontend(ctx: JobContext, message: str) -> None:
     payload = json.dumps({"type": "agent_error", "message": message}).encode("utf-8")
     try:
-        await ctx.room.local_participant.publish_data(payload, reliable=True, topic="agent-error")
+        await ctx.room.local_participant.publish_data(
+            payload, reliable=True, topic="agent-error"
+        )
     except Exception:
         logger.exception("failed to publish agent error notification to frontend")
 
 
 if __name__ == "__main__":
-    cli.run_app(
-        WorkerOptions(
-            entrypoint_fnc=entrypoint,
-            prewarm_fnc=prewarm,
-            ws_url=settings.LIVEKIT_URL,
-            api_key=settings.LIVEKIT_API_KEY,
-            api_secret=settings.LIVEKIT_API_SECRET,
-        )
-    )
+    cli.run_app(server)

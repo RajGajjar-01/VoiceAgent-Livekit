@@ -18,6 +18,8 @@ function providerLabel(id: string) {
   return model ? `${name} · ${model}` : name
 }
 
+const TURN_LABEL: Record<string, string> = { local: 'Local (CPU)', inference: 'Hosted (LiveKit)' }
+
 const fmt = (s: number | null | undefined) => (s == null ? '–' : `${Math.round(s * 1000)}ms`)
 
 const STATUS_LABEL: Record<string, string> = {
@@ -36,6 +38,7 @@ export default function VoiceAssistantPage() {
     agentSpeaking,
     usage,
     turns,
+    sttRaw,
     preemptiveGeneration,
     setPreemptiveGeneration,
     options,
@@ -45,6 +48,8 @@ export default function VoiceAssistantPage() {
     setTtsProvider,
     sttProvider,
     setSttProvider,
+    turnDetector,
+    setTurnDetector,
     loadOptions,
     error,
     connect,
@@ -116,6 +121,16 @@ export default function VoiceAssistantPage() {
                       autoLabel={`Default (${providerLabel(options.default_stt_provider)})`}
                       choices={options.stt_providers}
                       format={providerLabel}
+                    />
+                  </SettingRow>
+                  <SettingRow label="Turn detection" hint="Decides when you are done speaking. Local runs on the server CPU; hosted is LiveKit's cloud model.">
+                    <ChoiceSelect
+                      label="Turn detection"
+                      value={turnDetector}
+                      onChange={setTurnDetector}
+                      autoLabel={`Default (${TURN_LABEL[options.default_turn_detector]})`}
+                      choices={options.turn_detectors}
+                      format={(v) => TURN_LABEL[v] ?? v}
                     />
                   </SettingRow>
                   <SettingRow label="Voice" hint="Text-to-speech voice for the agent.">
@@ -227,6 +242,7 @@ export default function VoiceAssistantPage() {
       </div>
 
       {isActive && <MetricsPanel turns={turns} />}
+      {isActive && <SttRawPanel messages={sttRaw} />}
     </div>
   )
 }
@@ -254,6 +270,25 @@ function MetricsPanel({ turns }: { turns: TurnMetrics[] }) {
           </div>
         </div>
       ))}
+    </aside>
+  )
+}
+
+function SttRawPanel({ messages }: { messages: string[] }) {
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' })
+  }, [messages.length])
+  return (
+    <aside className="absolute inset-y-0 left-0 hidden w-72 flex-col gap-2 overflow-y-auto border-r pr-4 xl:flex">
+      <h2 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Deepgram raw (STT)</h2>
+      {messages.length === 0 && <p className="text-xs text-muted-foreground">Speak to see raw messages.</p>}
+      {messages.map((m, i) => (
+        <pre key={i} className="whitespace-pre-wrap break-all rounded-md border bg-card p-2 text-[10px]">
+          {JSON.stringify(JSON.parse(m), null, 1)}
+        </pre>
+      ))}
+      <div ref={end} />
     </aside>
   )
 }

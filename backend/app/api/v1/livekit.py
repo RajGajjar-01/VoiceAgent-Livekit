@@ -21,6 +21,7 @@ async def create_livekit_token(
     llm_model: str | None = None,
     tts_provider: str | None = None,
     stt_provider: str | None = None,
+    turn_detector: str | None = None,
     user_id: str = Depends(get_current_user_id),
     user_repo: UserRepository = Depends(get_user_repository),
 ) -> JSONResponse:
@@ -34,8 +35,10 @@ async def create_livekit_token(
         return error_response(400, "INVALID_TTS_PROVIDER", "TTS provider is unknown or not configured")
     if stt_provider is not None and stt_provider not in settings.stt_providers:
         return error_response(400, "INVALID_STT_PROVIDER", "STT provider is unknown or not configured")
+    if turn_detector is not None and turn_detector not in settings.turn_detectors:
+        return error_response(400, "INVALID_TURN_DETECTOR", "Unknown turn detector")
     token, room = livekit_service.mint_token(
-        user_id, user.email, preemptive_generation, llm_model, tts_provider, stt_provider
+        user_id, user.email, preemptive_generation, llm_model, tts_provider, stt_provider, turn_detector
     )
     return success_response(LiveKitTokenResponse(token=token, url=settings.LIVEKIT_URL, room=room).model_dump())
 
@@ -49,5 +52,7 @@ async def get_livekit_options(_user_id: str = Depends(get_current_user_id)) -> J
             default_tts_provider=settings.TTS_PROVIDER,
             stt_providers=settings.stt_providers,
             default_stt_provider=settings.STT_PROVIDER,
+            turn_detectors=settings.turn_detectors,
+            default_turn_detector=settings.TURN_DETECTOR,
         ).model_dump()
     )
