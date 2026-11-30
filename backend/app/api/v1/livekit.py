@@ -29,7 +29,8 @@ async def create_livekit_token(
     if user is None:
         return error_response(404, "USER_NOT_FOUND", "User not found")
     # Allowlist: these values select server-side models/providers.
-    if llm_model is not None and llm_model not in settings.llm_models:
+    await livekit_service.refresh_live_llm_models()
+    if llm_model is not None and llm_model not in settings.llm_choices:
         return error_response(400, "INVALID_LLM_MODEL", "Unknown LLM model")
     if tts_provider is not None and tts_provider not in settings.tts_providers:
         return error_response(400, "INVALID_TTS_PROVIDER", "TTS provider is unknown or not configured")
@@ -45,9 +46,10 @@ async def create_livekit_token(
 
 @router.get("/options", responses={200: {"model": SuccessResponse[LiveKitOptionsResponse]}})
 async def get_livekit_options(_user_id: str = Depends(get_current_user_id)) -> JSONResponse:
+    await livekit_service.refresh_live_llm_models()
     return success_response(
         LiveKitOptionsResponse(
-            llm_models=settings.llm_models,
+            llm_models=settings.llm_choices,
             tts_providers=settings.tts_providers,
             default_tts_provider=settings.TTS_PROVIDER,
             stt_providers=settings.stt_providers,

@@ -129,9 +129,9 @@ flowchart LR
     A["Agent needs a reply"] --> B{"Ask Groq"}
     B -- "success" --> D["Use it"]
     B -- "rate limited or errors" --> C{"Cloudflare configured?"}
-    C -- "yes" --> E["Ask Cloudflare Workers AI<br/>Kimi K2.7"]
-    C -- "no" --> F["Give up, agent goes quiet"]
-    E --> D
+    C -- "yes" --> E["Ask Cloudflare Workers AI<br/>Kim                                 i K2.7"]
+                        C -- "no" --> F["Give up, agent goes qu                                                                                                                                                                                                                                         iet"]
+                        E --> D
 ```
 
 Groq's free tier has a fairly tight token budget, and a single voice conversation burns through more tokens than you would think once you count the system prompt and every tool's schema on every single turn. If `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_KEY` are set, the worker wraps both providers in LiveKit's `FallbackAdapter`, so a rate limited Groq call quietly retries against Cloudflare's OpenAI-compatible endpoint instead of leaving you talking to dead air. Both are optional to set up, but if you skip Cloudflare, a busy Groq account just means the agent stops responding until the quota resets.
@@ -253,8 +253,11 @@ This is a separate long-running process from the API server, so it needs its own
 
 ```bash
 cd backend
-uv run python -m app.agent.worker dev
+uv run python -m app.agent.worker download-files   # once: fetches Silero VAD + turn detector models
+uv run python -m app.agent.worker dev              # local dev, auto-reload
 ```
+
+Other modes: `console` talks to the agent from your terminal (no frontend needed), and `start` is the production mode used when deployed.
 
 Do not run more than one of these against the same LiveKit project at once, even across a local machine and a deployed environment. LiveKit will register both and split job dispatch between them, so calls will intermittently connect to whichever worker happens to be free, which is a confusing thing to debug if you are not expecting it.
 

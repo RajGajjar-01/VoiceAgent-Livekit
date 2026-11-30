@@ -16,6 +16,7 @@ from app.models import (  # noqa: E402, F401
     calendar_event,
     conversation,
     conversation_message,
+    reply_metric,
     task,
     user,
 )

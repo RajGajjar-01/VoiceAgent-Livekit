@@ -1,10 +1,11 @@
 import asyncio
 import json
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from datetime import datetime
 from typing import Any
 
+from livekit import rtc
 from livekit.agents import (
     NOT_GIVEN,
     Agent,
@@ -30,6 +31,7 @@ from livekit.plugins.turn_detector.english import EnglishModel
 from app.agent.persistence import (
     end_conversation,
     register_persistence,
+    save_reply_metric,
     start_conversation,
 )
 from app.agent.prompts import build_system_prompt
@@ -125,7 +127,7 @@ def _build_llm(
     # bucket. ponytail: strict priority order, no proactive load spreading.
     chain: list[LLM[Any]] = []
     models = settings.llm_models
-    if preferred_model in models:
+    if preferred_model:  # already checked against the offered list when the token was minted
         # The user's pick goes first; the rest stay as fallbacks for rate limits.
         models = [preferred_model, *(m for m in models if m != preferred_model)]
     for model in models:
@@ -166,33 +168,7 @@ def _with_availability_logging(adapter: FallbackAdapter) -> FallbackAdapter:
     return adapter
 
 
-def _tap_raw(
-    stt_instance: stt_module.STT[Any], on_raw: Callable[[dict[str, Any]], None]
-) -> None:
-    """Call on_raw with every raw JSON message Deepgram sends (interims, finals, VAD events)."""
-    orig_stream = stt_instance.stream
-
-    def stream(*args: Any, **kwargs: Any) -> Any:
-        s: Any = orig_stream(*args, **kwargs)
-        handle = (
-            s._process_stream_event
-        )  # ponytail: private plugin hook, re-check on livekit-plugins-deepgram upgrade
-
-        def tapped(data: dict[str, Any]) -> None:
-            on_raw(data)
-            handle(data)
-
-        s._process_stream_event = tapped
-        return s
-
-    stt_instance.stream = stream  # type: ignore[method-assign]
-
-
-def _build_stt(
-    provider: str | None,
-    vad: Any,
-    on_raw: Callable[[dict[str, Any]], None] | None = None,
-) -> stt_module.STT[Any]:
+def _build_stt(provider: str | None, vad: Any) -> stt_module.STT[Any]:
     """STT chosen by STT_PROVIDER (or the user's pick); Deepgram/Cartesia stream natively."""
     # A choice is "<provider>" or "<provider>:<model>" (e.g. "deepgram:nova-2-general").
     provider, _, model = (provider or settings.STT_PROVIDER).partition(":")
@@ -201,17 +177,14 @@ def _build_stt(
     if provider == "groq":
         # Whisper isn't streaming, so StreamAdapter + VAD cut the audio into utterances.
         whisper = openai.STT(
-            model=settings.GROQ_STT_MODEL,
+            model=model or settings.GROQ_STT_MODEL,
             api_key=settings.LLM_API_KEY,
             base_url=settings.LLM_BASE_URL,
         )
         return stt_module.StreamAdapter(stt=whisper, vad=vad)
     if model.startswith("flux"):
         return deepgram.STTv2(api_key=settings.DEEPGRAM_API_KEY, model=model)
-    dg = deepgram.STT(api_key=settings.DEEPGRAM_API_KEY, model=model or "nova-3")
-    if on_raw:
-        _tap_raw(dg, on_raw)
-    return dg
+    return deepgram.STT(api_key=settings.DEEPGRAM_API_KEY, model=model or "nova-3")
 
 
 def _build_tts(provider: str | None = None) -> TTS[Any]:
@@ -244,9 +217,12 @@ def _build_tts(provider: str | None = None) -> TTS[Any]:
             model=settings.RIME_MODEL or NOT_GIVEN,
             speaker=settings.RIME_SPEAKER or NOT_GIVEN,
         )
+    kwargs: dict[str, str] = {}
+    if model:
+        kwargs["model"] = model
     if settings.ELEVENLABS_VOICE_ID:
-        return elevenlabs.TTS(api_key=api_key, voice_id=settings.ELEVENLABS_VOICE_ID)
-    return elevenlabs.TTS(api_key=api_key)
+        kwargs["voice_id"] = settings.ELEVENLABS_VOICE_ID
+    return elevenlabs.TTS(api_key=api_key, **kwargs)
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -293,18 +269,24 @@ async def entrypoint(ctx: JobContext) -> None:
     if turn_detector not in settings.turn_detectors:
         turn_detector = settings.TURN_DETECTOR
 
-    conversation_id = await start_conversation(user_id, ctx.room.name)
+    # Effective choices (defaults filled in) so latency can be compared across pipelines.
+    conversation_id = await start_conversation(
+        user_id,
+        ctx.room.name,
+        {
+            "llm_model": choices.get("llm_model") or settings.llm_models[0],
+            "stt_provider": stt_provider or settings.STT_PROVIDER,
+            "tts_provider": tts_provider or settings.TTS_PROVIDER,
+            "turn_detector": turn_detector,
+        },
+    )
     ctx.add_shutdown_callback(lambda: end_conversation(conversation_id))
 
     tts = _build_tts(tts_provider)
     llm_health = _LLMHealth()
     llm_usage = _LLMUsage()
     session: AgentSession[None] = AgentSession(
-        stt=_build_stt(
-            stt_provider,
-            ctx.proc.userdata["vad"],
-            lambda d: _spawn(_publish_json(ctx, "stt-raw", d)),
-        ),
+        stt=_build_stt(stt_provider, ctx.proc.userdata["vad"]),
         llm=_build_llm(llm_health, llm_usage, choices.get("llm_model")),
         tts=tts,
         vad=ctx.proc.userdata["vad"],
@@ -343,13 +325,20 @@ async def entrypoint(ctx: JobContext) -> None:
     session.on("error", _on_session_error)
 
     llm_usage.on_update = lambda: _spawn(_publish_usage(ctx, llm_usage))
-    _watch_latency(session, ctx, llm_usage)
+    _watch_latency(session, ctx, llm_usage, conversation_id)
 
     agent = Agent(
         instructions=build_system_prompt(datetime.now().astimezone()),
         tools=build_tools(user_id),
     )
     await session.start(agent=agent, room=ctx.room)
+
+    # Esc in the browser sends an "interrupt" data message: stop the agent mid-sentence.
+    def _on_data(packet: rtc.DataPacket) -> None:
+        if packet.topic == "interrupt":
+            session.interrupt()
+
+    ctx.room.on("data_received", _on_data)
 
 
 _background_tasks: set[asyncio.Task[None]] = set()
@@ -383,8 +372,22 @@ async def _publish_usage(ctx: JobContext, usage: _LLMUsage) -> None:
     )
 
 
+def _reply_payload(
+    m: Mapping[str, Any], stt: float | None, eot: float | None, tokens_in: int, tokens_out: int
+) -> dict[str, Any]:
+    return {
+        "total": m.get("e2e_latency"),
+        "stt": stt,
+        "eot": eot,
+        "llm": m.get("llm_node_ttft"),
+        "tts": m.get("tts_node_ttfb"),
+        "input_tokens": tokens_in,
+        "output_tokens": tokens_out,
+    }
+
+
 def _watch_latency(
-    session: AgentSession[None], ctx: JobContext, usage: _LLMUsage
+    session: AgentSession[None], ctx: JobContext, usage: _LLMUsage, conversation_id: str | None = None
 ) -> None:
     """Per-turn latency, from the metrics LiveKit attaches to each ChatMessage:
     the user message carries the STT delay, the assistant message the LLM
@@ -395,6 +398,7 @@ def _watch_latency(
     stt_delay: list[float | None] = [None]
     eot_delay: list[float | None] = [None]
     seen = [0, 0]  # input/output totals already attributed to earlier replies
+    turn = [0]
 
     def _on_item(event: ConversationItemAddedEvent) -> None:
         item = event.item
@@ -408,21 +412,11 @@ def _watch_latency(
             tokens_in = usage.total_input_tokens - seen[0]
             tokens_out = usage.total_output_tokens - seen[1]
             seen[:] = [usage.total_input_tokens, usage.total_output_tokens]
-            _spawn(
-                _publish_json(
-                    ctx,
-                    "latency",
-                    {
-                        "total": m.get("e2e_latency"),
-                        "stt": stt_delay[0],
-                        "eot": eot_delay[0],
-                        "llm": m.get("llm_node_ttft"),
-                        "tts": m.get("tts_node_ttfb"),
-                        "input_tokens": tokens_in,
-                        "output_tokens": tokens_out,
-                    },
-                )
-            )
+            payload = _reply_payload(m, stt_delay[0], eot_delay[0], tokens_in, tokens_out)
+            _spawn(_publish_json(ctx, "latency", payload))
+            if conversation_id:
+                turn[0] += 1
+                _spawn(save_reply_metric(conversation_id, turn[0], payload))
 
     session.on("conversation_item_added", _on_item)
 

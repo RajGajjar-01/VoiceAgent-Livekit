@@ -4,7 +4,10 @@ import { ArrowDownRight, ArrowUpRight, CalendarClock, Mic, MessageSquareText } f
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { api } from '@/lib/api'
+import { fmtMs, stageShares, type LatencySummary } from '@/lib/latency'
+import { cn } from '@/lib/utils'
 import { buildStats, type DashConversation, type DashEvent } from '@/lib/dashboard'
 import { formatDateTime, formatDuration } from '@/lib/utils'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -43,6 +46,7 @@ export default function DashboardPage() {
   const { tasks, list: listTasks, loading: tasksLoading } = useTaskStore()
   const [events, setEvents] = useState<DashEvent[]>([])
   const [conversations, setConversations] = useState<DashConversation[]>([])
+  const [latency, setLatency] = useState<LatencySummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [now] = useState(() => Date.now())
@@ -52,13 +56,15 @@ export default function DashboardPage() {
     let cancelled = false
     void (async () => {
       // Calendar can fail independently (e.g. revoked Google scope); don't let it blank the page.
-      const [ev, conv] = await Promise.allSettled([
+      const [ev, conv, lat] = await Promise.allSettled([
         api.get<{ data: DashEvent[] }>('/calendar/events'),
         api.get<{ data: DashConversation[] }>('/conversations'),
+        api.get<{ data: LatencySummary }>('/conversations/metrics/summary'),
       ])
       if (cancelled) return
       if (ev.status === 'fulfilled') setEvents(ev.value.data.data)
       if (conv.status === 'fulfilled') setConversations(conv.value.data.data)
+      if (lat.status === 'fulfilled') setLatency(lat.value.data.data)
       if (ev.status === 'rejected' && conv.status === 'rejected') setError('Could not load your activity.')
       setLoading(false)
     })()
@@ -198,6 +204,16 @@ export default function DashboardPage() {
         </Panel>
       </div>
 
+      <Panel title="Reply latency">
+        {busy ? (
+          <Skeleton className="h-40 w-full" />
+        ) : !latency || latency.replies === 0 ? (
+          <EmptyState text="No replies recorded yet. Start a conversation to see latency here." />
+        ) : (
+          <LatencyPanel data={latency} />
+        )}
+      </Panel>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
         <Panel title="Up next" className="lg:col-span-3">
           {busy ? (
@@ -256,6 +272,106 @@ export default function DashboardPage() {
             </ul>
           )}
         </Panel>
+      </div>
+    </div>
+  )
+}
+
+function LatencyPanel({ data }: { data: LatencySummary }) {
+  const shares = stageShares(data.stage_avg)
+  const stats = [
+    { label: 'Average', value: data.avg_total },
+    { label: 'p50', value: data.p50_total },
+    { label: 'p95', value: data.p95_total },
+  ]
+  const days = data.by_day.map((d) => ({
+    label: new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+    p50: d.p50_total == null ? null : Math.round(d.p50_total * 1000),
+  }))
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="grid gap-6 md:grid-cols-[auto_1fr] md:items-center">
+        <dl className="flex gap-8">
+          {stats.map((st) => (
+            <div key={st.label}>
+              <dt className="text-xs text-muted-foreground">{st.label}</dt>
+              <dd className="font-heading text-2xl font-semibold tabular-nums">{fmtMs(st.value)}</dd>
+            </div>
+          ))}
+          <div>
+            <dt className="text-xs text-muted-foreground">Replies</dt>
+            <dd className="font-heading text-2xl font-semibold tabular-nums">{data.replies}</dd>
+          </div>
+        </dl>
+        <div>
+          <p className="mb-2 text-xs text-muted-foreground">Where the time goes, on average</p>
+          <div className="flex h-2 w-full gap-px overflow-hidden rounded-full bg-muted">
+            {shares.map((st) => (
+              <span
+                key={st.key}
+                className={cn('h-full', st.bar)}
+                style={{ width: `${st.pct}%` }}
+              />
+            ))}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
+            {shares.map((st) => (
+              <span key={st.key} className="inline-flex items-center gap-1.5">
+                <span className={cn('size-2 rounded-sm', st.bar)} />
+                {st.label} {fmtMs(data.stage_avg[st.key])}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p className="mb-2 text-xs text-muted-foreground">Median reply time by day</p>
+        <ResponsiveContainer width="100%" height={180}>
+          <AreaChart data={days} margin={{ left: -12, right: 8, top: 4 }}>
+            <CartesianGrid vertical={false} stroke="var(--border)" />
+            <XAxis dataKey="label" {...axisProps} interval="preserveStartEnd" minTickGap={24} />
+            <YAxis {...axisProps} unit="ms" />
+            <Tooltip
+              contentStyle={tooltipStyle}
+              cursor={{ stroke: 'var(--border)' }}
+              formatter={(v) => [`${String(v)}ms`, 'p50']}
+            />
+            <Area type="monotone" dataKey="p50" stroke="var(--chart-1)" strokeWidth={2} fill="var(--chart-1)" fillOpacity={0.12} />
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+
+      <div>
+        <p className="mb-2 text-xs text-muted-foreground">By setup, fastest first</p>
+        <div className="overflow-x-auto rounded-lg border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>LLM</TableHead>
+                <TableHead>Speech</TableHead>
+                <TableHead>Voice</TableHead>
+                <TableHead>Turn detection</TableHead>
+                <TableHead className="text-right">Median</TableHead>
+                <TableHead className="text-right">Replies</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {[...data.by_pipeline]
+                .sort((a, b) => (a.p50_total ?? Infinity) - (b.p50_total ?? Infinity))
+                .map((p, i) => (
+                  <TableRow key={i}>
+                    <TableCell className="whitespace-normal break-all">{p.llm_model ?? '-'}</TableCell>
+                    <TableCell className="whitespace-normal break-all">{p.stt_provider ?? '-'}</TableCell>
+                    <TableCell className="whitespace-normal break-all">{p.tts_provider ?? '-'}</TableCell>
+                    <TableCell>{p.turn_detector ?? '-'}</TableCell>
+                    <TableCell className="text-right font-medium tabular-nums">{fmtMs(p.p50_total)}</TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">{p.replies}</TableCell>
+                  </TableRow>
+                ))}
+            </TableBody>
+          </Table>
+        </div>
       </div>
     </div>
   )

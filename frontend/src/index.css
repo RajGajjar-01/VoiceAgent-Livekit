@@ -135,3 +135,74 @@
     @apply font-heading;
     }
 }
+/* Agent stage bars: idle states animate transform only, one shared curve, off under reduced motion. */
+@keyframes stage-breathe {
+  0%,
+  100% {
+    transform: scaleY(var(--rest));
+  }
+  50% {
+    transform: scaleY(calc(var(--rest) * 1.45));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage-listening {
+    animation: stage-breathe 2400ms cubic-bezier(0.77, 0, 0.175, 1) infinite;
+  }
+  .stage-thinking {
+    animation: stage-breathe 700ms cubic-bezier(0.77, 0, 0.175, 1) infinite;
+  }
+}
+
+/* Thin, quiet scrollbars everywhere (menus, chat, sidebar). Thumb only shows its color, no arrows or track. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--foreground) 22%, transparent) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-button {
+  display: none;
+}
+*::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--foreground) 22%, transparent);
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in oklab, var(--foreground) 40%, transparent);
+}
+
+/* Live caption while the user is still speaking: muted text with a soft light sweeping across it. */
+.caption-interim {
+  opacity: 0.7;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .caption-interim {
+    opacity: 1;
+    background-image: linear-gradient(
+      90deg,
+      color-mix(in oklab, currentColor 55%, transparent) 0%,
+      currentColor 50%,
+      color-mix(in oklab, currentColor 55%, transparent) 100%
+    );
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: caption-sweep 1.8s linear infinite;
+  }
+}
+@keyframes caption-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}

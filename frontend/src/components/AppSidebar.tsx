@@ -49,7 +49,11 @@ export default function AppSidebar() {
         </div>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton tooltip="New conversation" onClick={handleNewConversation}>
+            <SidebarMenuButton
+              tooltip="New conversation"
+              onClick={handleNewConversation}
+              className="bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 hover:text-primary-foreground active:bg-primary/90 active:text-primary-foreground"
+            >
               <Plus />
               <span>New conversation</span>
             </SidebarMenuButton>
@@ -57,7 +61,7 @@ export default function AppSidebar() {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <SidebarGroup>
+        <SidebarGroup className="pb-0">
           <SidebarGroupContent>
             <SidebarMenu>
               {NAV_ITEMS.map(({ to, label, icon: Icon }) => (

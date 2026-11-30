@@ -47,8 +47,6 @@ interface VoiceState {
   sttProvider: string | null
   turnDetector: string | null
   turns: TurnMetrics[]
-  // Raw Deepgram JSON messages for this call (newest last, capped).
-  sttRaw: string[]
   error: string | null
 }
 
@@ -56,6 +54,7 @@ interface VoiceActions {
   connect: () => Promise<void>
   disconnect: () => Promise<void>
   toggleMute: () => Promise<void>
+  interrupt: () => Promise<void>
   setPreemptiveGeneration: (enabled: boolean) => void
   loadOptions: () => Promise<void>
   setLlmModel: (model: string | null) => void
@@ -78,7 +77,6 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
   sttProvider: null,
   turnDetector: null,
   turns: [],
-  sttRaw: [],
   error: null,
 
   connect: async () => {
@@ -89,7 +87,6 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
       transcript: [],
       usage: { inputTokens: 0, outputTokens: 0, calls: 0 },
       turns: [],
-      sttRaw: [],
     })
 
     try {
@@ -139,11 +136,6 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
       // channel back to the browser, so it reports things like "the LLM
       // rate limit was exhausted" over the room's data channel instead.
       room.on(RoomEvent.DataReceived, (payload, _participant, _kind, topic) => {
-        if (topic === 'stt-raw') {
-          const raw = new TextDecoder().decode(payload)
-          set((state) => ({ sttRaw: [...state.sttRaw, raw].slice(-100) }))
-          return
-        }
         if (topic === 'llm-usage') {
           try {
             const u = JSON.parse(new TextDecoder().decode(payload)) as {
@@ -252,5 +244,12 @@ export const useVoiceStore = create<VoiceState & VoiceActions>((set, get) => ({
     if (!room) return
     await room.localParticipant.setMicrophoneEnabled(muted)
     set({ muted: !muted })
+  },
+
+  // Asks the worker to stop talking right now (it handles the 'interrupt' topic).
+  interrupt: async () => {
+    const { room } = get()
+    if (!room) return
+    await room.localParticipant.publishData(new Uint8Array([1]), { reliable: true, topic: 'interrupt' })
   },
 }))

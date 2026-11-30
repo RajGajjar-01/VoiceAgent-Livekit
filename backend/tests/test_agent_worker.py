@@ -292,3 +292,42 @@ def test_cartesia_models_are_selectable_for_stt_and_tts(monkeypatch: pytest.Monk
     assert {"cartesia:sonic-3", "cartesia:sonic-turbo"} <= set(settings.tts_providers)
     assert worker._build_tts("cartesia:sonic-turbo").model == "sonic-turbo"
     assert worker._build_stt("cartesia:ink-2", None).model == "ink-2"
+
+
+def test_reply_payload_maps_metrics_and_tokens() -> None:
+    m = {"e2e_latency": 1.2, "llm_node_ttft": 0.5, "tts_node_ttfb": 0.2}
+    assert worker._reply_payload(m, 0.4, 0.6, 100, 20) == {
+        "total": 1.2,
+        "stt": 0.4,
+        "eot": 0.6,
+        "llm": 0.5,
+        "tts": 0.2,
+        "input_tokens": 100,
+        "output_tokens": 20,
+    }
+
+
+async def test_watch_latency_saves_each_reply_once_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    from livekit.agents import ChatMessage, ConversationItemAddedEvent
+
+    saved: list[tuple[str, int, dict[str, Any]]] = []
+
+    async def fake_save(conversation_id: str, turn: int, payload: dict[str, Any]) -> None:
+        saved.append((conversation_id, turn, payload))
+
+    async def fake_publish(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(worker, "save_reply_metric", fake_save)
+    monkeypatch.setattr(worker, "_publish_json", fake_publish)
+
+    session = _FakeEmitter("session")
+    worker._watch_latency(session, object(), worker._LLMUsage(), "conv-1")  # type: ignore[arg-type]
+    for total in (1.0, 2.0):
+        reply = ChatMessage(role="assistant", content=["x"], metrics={"e2e_latency": total})
+        session.emit("conversation_item_added", ConversationItemAddedEvent(item=reply))
+    await asyncio.gather(*worker._background_tasks)
+
+    assert [(c, t, p["total"]) for c, t, p in saved] == [("conv-1", 1, 1.0), ("conv-1", 2, 2.0)]

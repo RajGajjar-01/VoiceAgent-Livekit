@@ -4,23 +4,52 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Deepgram models offered in the UI as "deepgram:<model>". Flux is a separate
 # conversational STT endpoint with its own end-of-turn detection.
-DEEPGRAM_STT_MODELS = ["nova-3", "nova-3-multilingual", "nova-2-general", "nova-2-conversationalai", "flux-general-en"]
-DEEPGRAM_TTS_VOICES = [
-    "aura-2-andromeda-en",
-    "aura-2-asteria-en",
-    "aura-2-luna-en",
-    "aura-2-orion-en",
-    "aura-2-arcas-en",
-    "aura-2-apollo-en",
-    "aura-2-zeus-en",
-    "aura-2-helios-en",
+DEEPGRAM_STT_MODELS = [
+    "nova-3",
+    "nova-3-multilingual",
+    "nova-3-medical",
+    "nova-2-general",
+    "nova-2-conversationalai",
+    "nova-2-meeting",
+    "nova-2-phonecall",
+    "nova-2-voicemail",
+    "nova-2-finance",
+    "nova-2-medical",
+    "nova-2-video",
+    "nova-2-drivethru",
+    "nova-2-automotive",
+    "flux-general-en",
 ]
+# Aura-2 English voices ("aura-2-<name>-en"). Aura-2 has more (other languages and accents);
+# add a name here to expose it.
+DEEPGRAM_TTS_VOICES = [
+    f"aura-2-{name}-en"
+    for name in (
+        "andromeda asteria luna orion arcas apollo zeus helios amalthea aries athena atlas aurora "
+        "callista cora cordelia delia draco electra harmonia helena hera hermes hyperion iris janus "
+        "juno jupiter mars minerva neptune odysseus ophelia orpheus pandora phoebe pluto saturn "
+        "selene thalia theia vesta"
+    ).split()
+] + [
+    # Aura-1 (original generation)
+    f"aura-{name}-en"
+    for name in "asteria luna stella athena hera orion arcas perseus angus orpheus helios zeus".split()
+]
+
+# ElevenLabs models offered as "elevenlabs:<model>" (flash = lowest latency, multilingual = best quality).
+ELEVENLABS_TTS_MODELS = ["eleven_flash_v2_5", "eleven_multilingual_v2", "eleven_turbo_v2_5"]
+# Groq Whisper models offered as "groq:<model>".
+GROQ_STT_MODELS = ["whisper-large-v3-turbo", "whisper-large-v3"]
+# Filled from the LLM endpoint's /models listing (see livekit_service.refresh_live_llm_models).
+LIVE_LLM_MODELS: list[str] = []
+# Used when LLM_MODELS is unset and the LLM endpoint is Groq.
+GROQ_LLM_MODELS = ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.1-8b-instant"]
 
 
 # Cartesia models offered as "cartesia:<model>". ink-2 is a turn-detecting STT
 # (like Deepgram Flux); sonic-turbo trades some quality for speed.
 CARTESIA_STT_MODELS = ["ink-whisper", "ink-2"]
-CARTESIA_TTS_MODELS = ["sonic-3", "sonic-turbo", "sonic-2"]
+CARTESIA_TTS_MODELS = ["sonic-3.6", "sonic-3", "sonic-turbo", "sonic-2"]
 
 
 class Settings(BaseSettings):
@@ -111,14 +140,14 @@ class Settings(BaseSettings):
         if self.CARTESIA_API_KEY:
             options += [f"cartesia:{m}" for m in CARTESIA_STT_MODELS]
         if "api.groq.com" in self.LLM_BASE_URL and self.LLM_API_KEY:
-            options.append("groq")
+            options += [f"groq:{m}" for m in GROQ_STT_MODELS]
         return options
 
     @property
     def tts_providers(self) -> list[str]:
         options: list[str] = []
         if self.ELEVENLABS_API_KEY:
-            options.append("elevenlabs")
+            options += [f"elevenlabs:{m}" for m in ELEVENLABS_TTS_MODELS]
         if self.DEEPGRAM_API_KEY:
             options += [f"deepgram:{v}" for v in DEEPGRAM_TTS_VOICES]
         if self.CARTESIA_API_KEY:
@@ -131,6 +160,12 @@ class Settings(BaseSettings):
     def llm_models(self) -> list[str]:
         models = [m.strip() for m in (self.LLM_MODELS or "").split(",") if m.strip()]
         return models or [self.LLM_MODEL]
+
+    @property
+    def llm_choices(self) -> list[str]:
+        """Models the UI offers: the fallback chain plus every known Groq model."""
+        extra = LIVE_LLM_MODELS or (GROQ_LLM_MODELS if "api.groq.com" in self.LLM_BASE_URL else [])
+        return [*self.llm_models, *(m for m in extra if m not in self.llm_models)]
 
     @property
     def database_url(self) -> str:

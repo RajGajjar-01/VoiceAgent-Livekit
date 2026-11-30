@@ -19,3 +19,9 @@ class Conversation(Base):
 
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    # Pipeline the call ran with (null = the server default), so latency can be compared across setups.
+    llm_model: Mapped[str | None] = mapped_column(String, nullable=True)
+    stt_provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    tts_provider: Mapped[str | None] = mapped_column(String, nullable=True)
+    turn_detector: Mapped[str | None] = mapped_column(String, nullable=True)

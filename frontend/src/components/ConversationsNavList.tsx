@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Loader2, Trash2 } from 'lucide-react'
+import { Loader2, MessageSquare, Trash2 } from 'lucide-react'
 import { Link, useNavigate, useParams } from 'react-router'
 import {
   SidebarGroup,
@@ -29,6 +29,29 @@ interface Conversation {
   room: string
   started_at: string
   ended_at: string | null
+}
+
+const dayKey = (d: Date) => d.toDateString()
+
+// "Today" / "Yesterday" / "Nov 30" — the list arrives newest first, so groups stay in order.
+function dayLabel(iso: string) {
+  const d = new Date(iso)
+  const now = new Date()
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (dayKey(d) === dayKey(now)) return 'Today'
+  if (dayKey(d) === dayKey(yesterday)) return 'Yesterday'
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+const timeLabel = (iso: string) =>
+  new Date(iso).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+
+function duration(c: { started_at: string; ended_at: string | null }) {
+  if (!c.ended_at) return null
+  const secs = Math.round((new Date(c.ended_at).getTime() - new Date(c.started_at).getTime()) / 1000)
+  if (secs < 60) return `${Math.max(secs, 1)}s`
+  return `${Math.round(secs / 60)}m`
 }
 
 export default function ConversationsNavList() {
@@ -85,47 +108,68 @@ export default function ConversationsNavList() {
     }
   }
 
+  const byDay = new Map<string, Conversation[]>()
+  for (const c of conversations) {
+    const label = dayLabel(c.started_at)
+    byDay.set(label, [...(byDay.get(label) ?? []), c])
+  }
+  const groups = [...byDay]
+
   return (
     <>
-      <SidebarGroup className="group-data-[collapsible=icon]:hidden">
-        <SidebarGroupLabel>Conversations</SidebarGroupLabel>
-        <SidebarGroupContent>
-          <SidebarMenu>
-            {loading && (
-              <>
+      <div className="group-data-[collapsible=icon]:hidden">
+        {loading && (
+          <SidebarGroup>
+            <SidebarGroupContent>
+              <SidebarMenu>
                 <SidebarMenuSkeleton />
                 <SidebarMenuSkeleton />
-              </>
-            )}
-            {!loading && conversations.length === 0 && (
-              <p className="px-2 py-1.5 text-xs text-sidebar-foreground/60">No conversations yet.</p>
-            )}
-            {!loading &&
-              conversations.map((c) => (
-                <SidebarMenuItem key={c.id}>
-                  <SidebarMenuButton
-                    isActive={conversationId === c.id}
-                    size="sm"
-                    render={<Link to={`/conversations/${c.id}`} />}
-                  >
-                    <span>{formatDateTime(c.started_at)}</span>
-                  </SidebarMenuButton>
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        )}
+        {!loading && conversations.length === 0 && (
+          <p className="px-4 py-2 text-xs text-sidebar-foreground/60">No conversations yet.</p>
+        )}
+        {!loading &&
+          groups.map(([label, items]) => (
+            <SidebarGroup key={label} className="py-1">
+              <SidebarGroupLabel>{label}</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {items.map((c) => (
+                    <SidebarMenuItem key={c.id}>
+                      <SidebarMenuButton
+                        isActive={conversationId === c.id}
+                        size="sm"
+                        render={<Link to={`/conversations/${c.id}`} />}
+                      >
+                        <MessageSquare className="text-sidebar-foreground/50" />
+                        <span className="tabular-nums">{timeLabel(c.started_at)}</span>
+                        {duration(c) && (
+                          <span className="ml-auto text-xs tabular-nums text-sidebar-foreground/50 group-hover/menu-item:hidden">
+                            {duration(c)}
+                          </span>
+                        )}
+                      </SidebarMenuButton>
 
-                  {/* Trash icon — visible only on row hover */}
-                  <SidebarMenuAction
-                    showOnHover
-                    onClick={(e) => handleDeleteClick(e, c)}
-                    aria-label="Delete conversation"
-                    title="Delete conversation"
-                    className="text-sidebar-foreground/50 hover:text-destructive hover:bg-destructive/10"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </SidebarMenuAction>
-                </SidebarMenuItem>
-              ))}
-          </SidebarMenu>
-        </SidebarGroupContent>
-      </SidebarGroup>
+                      {/* Trash icon — visible only on row hover */}
+                      <SidebarMenuAction
+                        showOnHover
+                        onClick={(e) => handleDeleteClick(e, c)}
+                        aria-label="Delete conversation"
+                        title="Delete conversation"
+                        className="text-sidebar-foreground/50 hover:text-destructive hover:bg-destructive/10"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </SidebarMenuAction>
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          ))}
+      </div>
 
       {/* Shadcn confirmation dialog */}
       <Dialog open={!!deleteTarget} onOpenChange={(open) => { if (!open && !deleting) setDeleteTarget(null) }}>

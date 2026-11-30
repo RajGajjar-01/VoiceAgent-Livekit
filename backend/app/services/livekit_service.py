@@ -1,9 +1,37 @@
 import json
+import logging
+import time
 import uuid
 
+import httpx
 from livekit import api
 
-from app.core.config import settings
+from app.core.config import LIVE_LLM_MODELS, settings
+
+_log = logging.getLogger(__name__)
+_llm_fetched_at = -3600.0
+# Models on the endpoint that are not chat LLMs (speech, safety, embeddings, agent systems).
+_NOT_CHAT = ("whisper", "guard", "tts", "orpheus", "playai", "embed", "moderation", "safeguard", "compound")
+
+
+async def refresh_live_llm_models() -> None:
+    """Fill LIVE_LLM_MODELS from {LLM_BASE_URL}/models, at most once an hour (failures count too)."""
+    global _llm_fetched_at
+    if time.monotonic() - _llm_fetched_at < 3600:
+        return
+    _llm_fetched_at = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            res = await client.get(
+                f"{settings.LLM_BASE_URL.rstrip('/')}/models",
+                headers={"Authorization": f"Bearer {settings.LLM_API_KEY}"},
+            )
+            res.raise_for_status()
+        ids = sorted(m["id"] for m in res.json().get("data", []) if not any(x in m["id"].lower() for x in _NOT_CHAT))
+        if ids:
+            LIVE_LLM_MODELS[:] = ids
+    except Exception:
+        _log.warning("could not list LLM models from %s, using the built-in list", settings.LLM_BASE_URL)
 
 
 def mint_token(
