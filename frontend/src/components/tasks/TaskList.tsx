@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { CheckSquare, Plus, Trash2 } from 'lucide-react'
+import { EmptyState, ErrorState, LoadingRows, REVEAL } from '@/components/states'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
-import { Skeleton } from '@/components/ui/skeleton'
 import {
   Select,
   SelectContent,
@@ -85,21 +85,20 @@ export default function TaskList() {
           </Button>
         </form>
 
-        {loading && (
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-6 w-full" />
-            <Skeleton className="h-6 w-3/4" />
-          </div>
-        )}
+        {loading && tasks.length === 0 && <LoadingRows rows={4} />}
 
-        {!loading && error && <p className="text-sm text-destructive">{error}</p>}
+        {!loading && error && <ErrorState message={error} onRetry={() => void list()} />}
 
         {!loading && !error && tasks.length === 0 && (
-          <p className="text-sm text-muted-foreground">No tasks yet.</p>
+          <EmptyState
+            figure="tray"
+            title="No tasks yet"
+            hint="Type one above, or say “add a task to call the dentist” on a call."
+          />
         )}
 
-        {!loading && !error && tasks.length > 0 && (
-          <Table>
+        {!error && tasks.length > 0 && (
+          <Table className={REVEAL}>
             <TableHeader>
               <TableRow>
                 <TableHead className="w-10 text-center">#</TableHead>

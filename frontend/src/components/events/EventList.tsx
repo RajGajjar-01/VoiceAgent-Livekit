@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { CalendarClock, ExternalLink, Trash2, Users } from 'lucide-react'
+import { Link } from 'react-router'
+import { EmptyState, ErrorState, LoadingRows, REVEAL } from '@/components/states'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -12,7 +14,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api } from '@/lib/api'
 import { formatDateTime } from '@/lib/utils'
@@ -32,6 +33,7 @@ export default function EventList() {
   const [error, setError] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<CalendarEvent | null>(null)
   const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming')
+  const [attempt, setAttempt] = useState(0)
 
   async function handleDelete() {
     if (!deleteTarget) return
@@ -62,7 +64,13 @@ export default function EventList() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
+
+  function retry() {
+    setError(null)
+    setLoading(true)
+    setAttempt((n) => n + 1)
+  }
 
   const now = Date.now()
   const visibleEvents = events
@@ -89,23 +97,32 @@ export default function EventList() {
         </Tabs>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {loading && (
-          <div className="flex flex-col gap-2">
-            <Skeleton className="h-6 w-full" />
-            <Skeleton className="h-6 w-2/3" />
-          </div>
-        )}
+        {loading && <LoadingRows rows={3} variant="item" />}
 
-        {!loading && error && <p className="text-sm text-destructive">{error}</p>}
+        {!loading && error && <ErrorState message={error} onRetry={retry} />}
 
         {!loading && !error && visibleEvents.length === 0 && (
-          <p className="text-sm text-muted-foreground">
-            {tab === 'upcoming' ? 'No upcoming events.' : 'No past events.'}
-          </p>
+          <EmptyState
+            key={tab}
+            figure="rail"
+            title={tab === 'upcoming' ? 'Nothing coming up' : 'No past events'}
+            hint={
+              tab === 'upcoming'
+                ? 'Ask the assistant to book one, like “lunch with Sam tomorrow at one”.'
+                : 'Events you have had will show up here.'
+            }
+            action={
+              tab === 'upcoming' && (
+                <Button variant="outline" size="sm" render={<Link to="/voice" />}>
+                  Start talking
+                </Button>
+              )
+            }
+          />
         )}
 
         {!loading && !error && visibleEvents.length > 0 && (
-          <ul className="flex flex-col gap-4">
+          <ul key={tab} className={`flex flex-col gap-4 ${REVEAL}`}>
             {visibleEvents.map((event) => (
               <li key={event.id} className="group flex flex-col gap-1.5 border-b pb-4 last:border-b-0 last:pb-0">
                 <div className="flex items-start justify-between gap-2">

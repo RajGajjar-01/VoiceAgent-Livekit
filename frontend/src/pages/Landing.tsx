@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
+import LandingSections from '@/components/LandingSections'
 import GoogleIcon from '@/components/icons/GoogleIcon'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
@@ -168,6 +169,20 @@ export default function LandingPage() {
           </div>
         </div>
       </div>
+
+      <LandingSections
+        action={
+          user ? (
+            <Button variant="secondary" size="lg" render={<Link to="/voice" />}>
+              Open app
+            </Button>
+          ) : (
+            <Button variant="secondary" size="lg" render={<a href={googleLoginUrl} />}>
+              Get started
+            </Button>
+          )
+        }
+      />
 
       <footer className="border-stone-300 py-4 text-center text-xs text-muted-foreground border-x max-w-7xl mx-auto">
         &copy; {new Date().getFullYear()} Voice Agent. All rights reserved.
